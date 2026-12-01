@@ -204,7 +204,7 @@ class SafetyMonitor:
                 continue
             for i in range(len(peers) - 1):
                 a, b = peers[i], peers[i + 1]
-                if a.s - b.s > (a.length + b.length) / 2.0 + 4.0:
+                if a.s - b.s > (a.length + b.length) / 2.0 + 30.0:
                     continue
                 oa, ob = a.obb(lane), b.obb(lane)
                 clearance = obb_min_gap(oa, ob)

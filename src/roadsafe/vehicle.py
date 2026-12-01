@@ -33,17 +33,17 @@ VEHICLE_TYPES = {
     "car": VehicleType(
         name="小汽车", length=4.6, width=1.85,
         max_accel=2.6, comf_decel=2.2, max_decel=7.0,
-        speed_range=(13.0, 18.5), min_gap=1.8, headway=1.1, weight=0.70,
+        speed_range=(13.0, 18.5), min_gap=1.5, headway=0.7, weight=0.70,
     ),
     "truck": VehicleType(
         name="货车", length=9.6, width=2.5,
         max_accel=1.5, comf_decel=1.8, max_decel=6.0,
-        speed_range=(9.5, 12.5), min_gap=3.0, headway=1.6, weight=0.12,
+        speed_range=(9.5, 12.5), min_gap=2.5, headway=1.0, weight=0.12,
     ),
     "ebike": VehicleType(
         name="电动自行车", length=1.85, width=0.75,
         max_accel=2.0, comf_decel=2.8, max_decel=6.5,
-        speed_range=(4.5, 7.5), min_gap=1.0, headway=0.9, weight=0.18,
+        speed_range=(4.5, 7.5), min_gap=0.8, headway=0.6, weight=0.18,
     ),
 }
 
@@ -65,6 +65,7 @@ class Vehicle:
     # 换道状态
     lane_change_timer: float = 0.0
     cooldown: float = 0.0
+    brake_timer: float = 0.0     # 分心急刹剩余时长（秒）
 
     # 运行时缓存（每步刷新，不参与持久化）
     gap: float = float("inf")

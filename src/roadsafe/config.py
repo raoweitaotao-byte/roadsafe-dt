@@ -27,7 +27,7 @@ class SimConfig:
 
     # ---- 需求 ----
     seed: int = 2026
-    spawn_headway: float = 2.4       # 平均发车间隔（秒）
+    spawn_headway: float = 2.0       # 平均发车间隔（秒）
     car_ratio: float = 0.70
     truck_ratio: float = 0.12
     ebike_ratio: float = 0.18
@@ -36,6 +36,16 @@ class SimConfig:
     lane_change: bool = True
     lane_change_prob: float = 0.18   # 每车每秒发起换道的概率
     lane_change_cooldown: float = 6.0
+
+    # ---- 施工区瓶颈（生成强制换道与冲突） ----
+    workzone: bool = True
+    workzone_start: float = 520.0    # 施工区起点（米）
+    workzone_length: float = 180.0   # 施工区长度（米）
+    workzone_warn: float = 140.0     # 提前多少米开始强制换道
+
+    # ---- 驾驶员行为扰动 ----
+    distraction_rate: float = 0.012  # 每车每秒发生"分心急刹"的概率
+    distraction_decel: float = 3.5   # 分心时的制动减速度（m/s^2）
 
     # ---- 安全评价 ----
     ttc_threshold: float = 1.5       # TTC 冲突阈值（秒）

@@ -64,7 +64,7 @@ def cmd_train(args) -> int:
     ds = build_dataset(
         arr, cols,
         window=args.window, horizon=args.horizon,
-        stride=args.stride, risk_threshold=args.risk_threshold,
+        stride=args.stride, label_ttc=args.label_ttc,
     )
     print(f"[train] 样本 {len(ds)} 条，正样本占比 {ds.positive_rate:.2%}，"
           f"窗口 {ds.window} 步")
@@ -97,7 +97,7 @@ def cmd_evaluate(args) -> int:
     arr, cols = load_trajectory(run / "trajectory.npz")
     ds = build_dataset(
         arr, cols, window=args.window, horizon=args.horizon,
-        stride=args.stride, risk_threshold=args.risk_threshold,
+        stride=args.stride, label_ttc=args.label_ttc,
     )
     model, blob = load_model(model_path)
     ev = evaluate_all(model, ds, threshold=args.threshold)
@@ -123,6 +123,49 @@ def cmd_evaluate(args) -> int:
     mm, bb = ev["model"], ev["baseline_ttc"]
     print(f"[eval] Transformer  AUC={mm['auc']}  F1={mm['f1']}  召回={mm['recall']}")
     print(f"[eval] 规则基线     AUC={bb['auc']}  F1={bb['f1']}  召回={bb['recall']}")
+    return 0
+
+
+def cmd_collect(args) -> int:
+    """只跑一次仿真并存入数据仓库，不训练。"""
+    from .engine import COLUMNS, Simulation
+    from .store import DatasetStore
+
+    cfg = _cfg_from_args(args)
+    sim = Simulation(cfg)
+    res = sim.run(verbose=not args.quiet)
+    store = DatasetStore(args.store)
+    rec = store.add_run(
+        res["trajectory"], COLUMNS, cfg.seed, cfg.duration, cfg.dt, res["metrics"]
+    )
+    print(f"[collect] {rec.name} 已入库 -> {store.root}")
+    print(f"          {store.summary()}")
+    return 0
+
+
+def cmd_loop(args) -> int:
+    """累积迭代：仿真 -> 存数据 -> 训练 -> 新场景测试，循环若干轮。"""
+    from .iterate import run_loop
+
+    cfg = _cfg_from_args(args)
+    res = run_loop(
+        out_dir=args.out,
+        store_dir=args.store,
+        base_cfg=cfg,
+        iterations=args.iterations,
+        epochs=args.epochs,
+        window=args.window,
+        horizon=args.horizon,
+        stride=args.stride,
+        label_ttc=args.label_ttc,
+        verbose=not args.quiet,
+    )
+    print(f"\n[loop] 完成：{res['store_runs']} 次仿真入库，"
+          f"耗时 {res['total_seconds']}s -> {args.out}")
+    for h in res["history"]:
+        if h["test_auc"] is not None:
+            print(f"        轮次 {h['iteration']}: 测试 AUC={h['test_auc']} "
+                  f"(基线 {h['baseline_auc']}, 训练样本 {h['train_samples']})")
     return 0
 
 
@@ -165,7 +208,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--window", type=int, default=32)
         sp.add_argument("--horizon", type=int, default=200)
         sp.add_argument("--stride", type=int, default=10)
-        sp.add_argument("--risk-threshold", dest="risk_threshold", type=float, default=0.5)
+        sp.add_argument("--label-ttc", dest="label_ttc", type=float, default=3.0,
+                        help="未来多少秒内出现 TTC 低于该值即视为正样本")
 
     sp = sub.add_parser("simulate", help="运行微观交通仿真")
     add_common(sp)
@@ -186,6 +230,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--threshold", type=float, default=0.5)
     add_dataset(sp)
     sp.set_defaults(func=cmd_evaluate)
+
+    sp = sub.add_parser("collect", help="运行一次仿真并存入数据仓库")
+    add_common(sp)
+    sp.add_argument("--store", default="data/store")
+    sp.add_argument("--quiet", action="store_true")
+    sp.set_defaults(func=cmd_collect)
+
+    sp = sub.add_parser("loop", help="累积迭代：仿真入库 -> 训练 -> 新场景测试，循环多轮")
+    add_common(sp)
+    sp.add_argument("--out", required=True)
+    sp.add_argument("--store", default="data/store")
+    sp.add_argument("--iterations", type=int, default=4)
+    sp.add_argument("--epochs", type=int, default=8)
+    sp.add_argument("--quiet", action="store_true")
+    add_dataset(sp)
+    sp.set_defaults(func=cmd_loop)
 
     sp = sub.add_parser("report", help="生成可视化报告")
     sp.add_argument("--run", required=True)

@@ -71,12 +71,17 @@ def build_dataset(
     window: int = 32,
     horizon: int = 200,
     stride: int = 10,
-    risk_threshold: float = 0.5,
+    label_ttc: float = 3.0,
+    risk_threshold: float = 0.99,
 ) -> Dataset:
     """把逐帧轨迹切成滑动窗口样本。
 
-    同一 vid 的轨迹按时间排序后作为一条独立序列；
-    太短的序列直接跳过。
+    标签定义（二者取"或"，均可配置）：
+        - 未来 horizon 步内出现 **TTC < label_ttc** 的冲突（默认 3.0 s）；
+        - 未来 horizon 步内风险值超过 risk_threshold（默认 0.99，即基本关闭）。
+
+    用 TTC 而非风险值做主标签，是因为 TTC 是交通工程界公认、可直接对标的
+    冲突指标；风险值只作为可视化的合成分，不参与监督信号。
     """
     ci = {c: i for i, c in enumerate(cols)}
     vid = arr[:, ci["vid"]].astype(np.int64)
@@ -87,6 +92,7 @@ def build_dataset(
 
     feats = _feature_matrix(arr, cols)
     risk = feats[:, FEATURES.index("risk")]
+    ttc = feats[:, FEATURES.index("ttc")] * 20.0
 
     cuts = np.flatnonzero(np.diff(vid) != 0) + 1
     starts = np.concatenate(([0], cuts))
@@ -101,8 +107,10 @@ def build_dataset(
         last = n - window - horizon
         for i in range(0, last + 1, stride):
             Xs.append(feats[s + i: s + i + window])
-            fut = risk[s + i + window: s + i + window + horizon]
-            ys.append(1.0 if float(fut.max()) > risk_threshold else 0.0)
+            lo = s + i + window
+            hi = lo + horizon
+            hit = float(ttc[lo:hi].min()) < label_ttc or float(risk[lo:hi].max()) > risk_threshold
+            ys.append(1.0 if hit else 0.0)
 
     if not Xs:
         X = np.zeros((0, window, len(FEATURES)), dtype=np.float32)

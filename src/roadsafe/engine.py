@@ -69,6 +69,11 @@ class Simulation:
         self._leader: Dict[int, Optional[Vehicle]] = {}
         self.frames: List[List[float]] = []
 
+        # 施工区：封闭每个方向最内侧的一条车道，制造强制换道与冲突
+        n = cfg.lanes_per_direction
+        self.closed_lanes = {0, n} if cfg.workzone else set()
+        self.wz_start = cfg.workzone_start
+
         self.n_exited = 0
         self.n_spawned = 0
         self._speed_integral = 0.0
@@ -82,6 +87,8 @@ class Simulation:
     def _prefill(self) -> None:
         """在路网上预置一批车辆，避免仿真开始时路面空荡。"""
         for lane in self.road.lanes:
+            if lane.index in self.closed_lanes:
+                continue
             s = self.rng.uniform(25.0, 55.0)
             while s < lane.length - 30.0:
                 self._add_vehicle(lane.index, s)
@@ -124,6 +131,22 @@ class Simulation:
         lane = self.road.lane(lane_index)
         v0 = self.rng.uniform(*props.speed_range)
         v0 = min(v0, lane.speed_limit)
+        v_in = v0 * 0.9
+
+        # 入网速度必须与前方车流相容：能在剩余间距内减到前车速度。
+        # 否则会出现"15 m/s 的小汽车贴在 4 m/s 的电动自行车后面 7 m"这种
+        # 初始化即注定碰撞的场景（不是模型不会刹车，而是一开始就没有刹车距离）。
+        lead = None
+        for other in self.vehicles:
+            if other.lane == lane_index and other.s > s:
+                if lead is None or other.s < lead.s:
+                    lead = other
+        if lead is not None:
+            gap = lead.s - s - (lead.length + props.length) / 2.0
+            v_safe = lead.v + math.sqrt(
+                2.0 * props.max_decel * max(gap - props.min_gap, 0.0)
+            )
+            v_in = max(0.0, min(v_in, v_safe))
 
         veh = Vehicle(
             vid=self._next_id,
@@ -131,7 +154,7 @@ class Simulation:
             lane=lane_index,
             s=s,
             lat=0.0,
-            v=v0 * 0.9,
+            v=v_in,
             desired_speed=v0,
             entry_time=self.clock.t,
         )
@@ -164,7 +187,8 @@ class Simulation:
             if self.rng.random() > dt / max(self.cfg.spawn_headway, 0.2):
                 continue
             lanes = [
-                i for i, ln in enumerate(self.road.lanes) if ln.direction == direction
+                i for i, ln in enumerate(self.road.lanes)
+                if ln.direction == direction and i not in self.closed_lanes
             ]
             lane_index = self.rng.choice(lanes)
             lst = self._lane_sorted.get(lane_index, [])
@@ -192,6 +216,11 @@ class Simulation:
                 tgt = lane_change_decision(
                     v, self.road, self._lane_sorted, self.rng,
                     cfg.lane_change_cooldown, cfg.lane_change_prob, dt,
+                    mandatory=(
+                        v.lane in self.closed_lanes
+                        and v.s > self.wz_start - cfg.workzone_warn
+                    ),
+                    closed_lanes=frozenset(self.closed_lanes),
                 )
                 if tgt is None:
                     continue
@@ -227,11 +256,26 @@ class Simulation:
             else:
                 gap, dv = math.inf, 0.0
 
+            # 施工区封闭端视为静止障碍：没换出去的车必须在此前停下
+            if v.lane in self.closed_lanes and v.s < self.wz_start:
+                wall_gap = self.wz_start - v.s - v.length / 2.0
+                if wall_gap < gap:
+                    gap = max(wall_gap, 0.0)
+                    dv = v.v
+
             a = idm_accel(
                 v.v, v.desired_speed, gap, dv,
                 props.max_accel, props.comf_decel, props.min_gap, props.headway,
             )
             v.a = clamp_accel(a, v)
+
+            # 驾驶员分心：随机触发一次持续 0.8~2 s 的急刹，
+            # 这是交通冲突的主要诱因之一，也是本仿真生成高风险样本的来源。
+            if v.brake_timer > 0:
+                v.brake_timer -= dt
+                v.a = min(v.a, -cfg.distraction_decel)
+            elif self.rng.random() < cfg.distraction_rate * dt:
+                v.brake_timer = self.rng.uniform(0.8, 2.0)
             v.v = max(0.0, v.v + v.a * dt)
             v.v = min(v.v, v.desired_speed * 1.25, self.road.lane(v.lane).speed_limit * 1.3)
             v.s += v.v * dt

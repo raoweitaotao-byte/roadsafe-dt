@@ -64,17 +64,30 @@ def lane_change_decision(
     cooldown: float,
     prob: float,
     dt: float,
+    mandatory: bool = False,
+    closed_lanes: frozenset = frozenset(),
 ) -> Optional[int]:
     """判断是否换道，返回目标车道编号或 None。
 
     lane_vehicles: {lane_index: [Vehicle, ...]}，已按 s 降序排列。
+    mandatory    : 施工区临近时为 True，必须让出被封闭车道，
+                   此时放宽"当前车道是否憋屈"的判据并提高触发概率，
+                   但**安全间隙判据一项都不放宽**。
+    closed_lanes : 被封闭的车道集合，不能作为换道目标。
     """
     if veh.cooldown > 0 or abs(veh.lat) > 0.05:
         return None
-    if veh.gap > 30.0 and veh.v > 0.85 * veh.desired_speed:
-        return None  # 当前车道并不憋屈，没必要换
 
-    candidates = road.adjacent(veh.lane)
+    if mandatory:
+        if rng.random() > min(prob * 4.0 * dt, 0.35):
+            return None
+    else:
+        if veh.gap > 30.0 and veh.v > 0.85 * veh.desired_speed:
+            return None  # 当前车道并不憋屈，没必要换
+        if rng.random() > prob * dt:
+            return None
+
+    candidates = [c for c in road.adjacent(veh.lane) if c not in closed_lanes]
     if not candidates:
         return None
 
@@ -84,21 +97,19 @@ def lane_change_decision(
         if not candidates:
             return None
 
-    if rng.random() > prob * dt:
-        return None
-
+    min_accept = 8.0 if mandatory else 10.0
     cur_acc = idm_accel(
         veh.v, veh.desired_speed, veh.gap, veh.rel_v,
         veh.props.max_accel, veh.props.comf_decel,
         veh.props.min_gap, veh.props.headway,
     )
 
-    best, best_gain = None, 0.25
+    best, best_gain = None, (0.05 if mandatory else 0.25)
     for tgt in candidates:
         peers = lane_vehicles.get(tgt, [])
         lead_gap, lead_v, _ = _gap_ahead(veh, peers)
         rear_gap, rear_v, rear = _gap_behind(veh, peers)
-        if lead_gap < 10.0 or rear_gap < 10.0:
+        if lead_gap < min_accept or rear_gap < min_accept:
             continue
 
         # 前向安全：必须能在撞上前车之前把速度降到前车速度
@@ -130,8 +141,12 @@ def lane_change_decision(
 
 
 def _gap_ahead(veh: Vehicle, peers: list) -> tuple:
-    """返回 (前向净间距, 前车速度, 前车)。peers 需按 s 降序。"""
-    for other in peers:
+    """返回 (前向净间距, 前车速度, 前车)。peers 按 s 降序。
+
+    必须**从列表末尾往前扫**：peers 是降序的，末尾是最靠近的车，
+    只有反向遍历才能取到"最近的前车"而不是"车道最前方那辆"。
+    """
+    for other in reversed(peers):
         if other.s > veh.s + 1e-9:
             gap = other.s - veh.s - (other.length + veh.length) / 2.0
             return max(gap, 0.0), other.v, other

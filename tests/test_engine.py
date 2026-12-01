@@ -46,7 +46,7 @@ def test_geometry_clearance_recorded():
 def test_dataset_windows():
     res = _run(duration=8.0, dt=0.01)
     ds = build_dataset(
-        res["trajectory"], COLUMNS, window=16, horizon=50, stride=10, risk_threshold=0.5
+        res["trajectory"], COLUMNS, window=16, horizon=50, stride=10, label_ttc=1.5
     )
     if len(ds):
         assert ds.X.shape[1] == 16
