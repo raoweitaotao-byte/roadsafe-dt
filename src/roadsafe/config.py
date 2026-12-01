@@ -36,6 +36,11 @@ class SimConfig:
     lane_change: bool = True
     lane_change_prob: float = 0.18   # 每车每秒发起换道的概率
     lane_change_cooldown: float = 6.0
+    # 连续换道轨迹（v0.2）：横向位移用余弦缓动，按横向速度反推耗时；
+    # 换道期间同时受源车道与目标车道前车约束（两自由度）。
+    lane_change_lateral_speed: float = 1.5   # 横向换道速度（米/秒）
+    lane_change_min_duration: float = 1.8    # 换道最短持续时间（秒），防止过快横移
+    two_dof_lane_change: bool = True         # True 时启用连续横向轨迹与航向角
 
     # ---- 施工区瓶颈（生成强制换道与冲突） ----
     workzone: bool = True
@@ -44,8 +49,31 @@ class SimConfig:
     workzone_warn: float = 140.0     # 提前多少米开始强制换道
 
     # ---- 驾驶员行为扰动 ----
-    distraction_rate: float = 0.012  # 每车每秒发生"分心急刹"的概率
+    distraction_rate: float = 0.012  # 兼容旧版：每车每秒发生"分心急刹"的概率
     distraction_decel: float = 3.5   # 分心时的制动减速度（m/s^2）
+    # 驾驶员状态机（v0.2）：normal / distracted / fatigued，
+    # 以指数等待时间切换状态，反应时间服从对数正态分布。
+    driver_model: bool = True
+    rt_median: float = 1.1           # 反应时间中位数（秒）
+    rt_sigma: float = 0.28           # 反应时间对数标准差
+    fatigue_factor: float = 1.35     # 疲劳驾驶反应时间放大倍数
+    distracted_prob: float = 0.008   # 正常 -> 分心 的每秒转移概率
+    fatigued_prob: float = 0.003     # 正常 -> 疲劳 的每秒转移概率
+    distracted_duration: float = 4.5 # 分心状态平均持续时间（秒）
+    fatigued_duration: float = 14.0  # 疲劳状态平均持续时间（秒）
+
+    # ---- 信号交叉口 + 行人过街（v0.2） ----
+    intersection: bool = True
+    intersection_x: float = 300.0    # 交叉口/行人过街中心 x（米）
+    crosswalk_width: float = 6.0     # 人行横道宽度（米）
+    signal_green: float = 18.0       # 机动车绿灯时长（秒）
+    signal_yellow: float = 3.0       # 黄灯时长（秒）
+    signal_all_red: float = 2.0      # 全红清空时长（秒）
+    signal_walk: float = 12.0        # 行人绿灯时长（秒）
+    signal_flash: float = 5.0        # 行人闪绿/清空时长（秒）
+    pedestrian_flow: float = 1.2     # 行人到达强度（人/秒，行人相位内）
+    pedestrian_speed: float = 1.25   # 行人过街速度（米/秒）
+    pet_threshold: float = 3.0       # PET 冲突阈值（秒）
 
     # ---- 安全评价 ----
     ttc_threshold: float = 1.5       # TTC 冲突阈值（秒）
@@ -55,6 +83,7 @@ class SimConfig:
     # ---- 预测 ----
     window: int = 32                 # Transformer 输入窗口长度（步）
     horizon: int = 200               # 预测提前量（步），@0.01s 即 2 秒
+    neighbor_k: int = 4              # 交互图：每辆车取最近 K 个同向邻居
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -90,3 +119,19 @@ class SimConfig:
             raise ValueError(f"车型比例之和必须为 1，当前为 {total}")
         if self.lanes_per_direction < 1:
             raise ValueError("lanes_per_direction 至少为 1")
+        if self.lane_change_lateral_speed <= 0:
+            raise ValueError("lane_change_lateral_speed 必须为正")
+        if not (0.0 <= self.distracted_prob <= 1.0) or not (0.0 <= self.fatigued_prob <= 1.0):
+            raise ValueError("驾驶员状态转移概率必须在 [0,1]")
+        if self.rt_median <= 0 or self.rt_sigma < 0:
+            raise ValueError("反应时间分布参数非法")
+        if self.intersection:
+            if not (0.0 < self.intersection_x < self.road_length):
+                raise ValueError("intersection_x 必须落在路段内部")
+            if self.crosswalk_width <= 0 or self.pedestrian_speed <= 0:
+                raise ValueError("人行横道宽度与行人速度必须为正")
+            if min(self.signal_green, self.signal_yellow, self.signal_all_red,
+                   self.signal_walk, self.signal_flash) < 0:
+                raise ValueError("信号相位时长不能为负")
+        if self.neighbor_k < 0:
+            raise ValueError("neighbor_k 不能为负")

@@ -30,12 +30,19 @@ import numpy as np
 from .car_following import clamp_accel, idm_accel, lane_change_decision
 from .config import SimConfig
 from .core import SimClock
+from .driver import Driver
+from .intersection import (
+    Crosswalk,
+    PedestrianManager,
+    PETMonitor,
+    SignalController,
+)
 from .network import Road, build_corridor
 from .safety import SafetyMonitor
 from .vehicle import VEHICLE_TYPES, Vehicle
 
 TYPE_ID = {"car": 0, "truck": 1, "ebike": 2}
-LAT_SPEED = 1.0  # 换道横向速度（米/秒）
+LAT_SPEED = 1.0  # 兼容旧版换道的横向速度（米/秒）
 
 COLUMNS = [
     "t", "vid", "type", "lane", "s", "x", "y",
@@ -74,12 +81,29 @@ class Simulation:
         self.closed_lanes = {0, n} if cfg.workzone else set()
         self.wz_start = cfg.workzone_start
 
+        # 信号交叉口 + 行人过街
+        self.intersection_enabled = bool(cfg.intersection)
+        self.crosswalk = Crosswalk(cfg.intersection_x, cfg.crosswalk_width)
+        self.signal = SignalController(
+            cfg.signal_green, cfg.signal_yellow, cfg.signal_all_red,
+            cfg.signal_walk, cfg.signal_flash,
+        )
+        half_width = cfg.lane_width * cfg.lanes_per_direction
+        self.peds = PedestrianManager(
+            self.crosswalk, cfg.pedestrian_speed, cfg.pedestrian_flow,
+            road_half_width=half_width, seed=cfg.seed + 17,
+        )
+        self.pet = PETMonitor(cfg.pet_threshold)
+
         self.n_exited = 0
         self.n_spawned = 0
+        self.n_lane_changes = 0
         self._speed_integral = 0.0
         self._speed_samples = 0
         self._risk_sum = 0.0
         self._risk_count = 0
+        self._impaired_steps = 0
+        self._driver_steps = 0
 
         self._prefill()
 
@@ -157,6 +181,7 @@ class Simulation:
             v=v_in,
             desired_speed=v0,
             entry_time=self.clock.t,
+            driver=Driver.make(self.rng, self.cfg),
         )
         self._next_id += 1
         self.vehicles.append(veh)
@@ -188,7 +213,7 @@ class Simulation:
                 continue
             lanes = [
                 i for i, ln in enumerate(self.road.lanes)
-                if ln.direction == direction and i not in self.closed_lanes
+                if ln.direction == direction
             ]
             lane_index = self.rng.choice(lanes)
             lst = self._lane_sorted.get(lane_index, [])
@@ -207,9 +232,18 @@ class Simulation:
         self._try_spawn(dt)
         self._rebuild_index()
 
-        # 换道
+        # 驾驶员状态机推进（正常 / 分心 / 疲劳）
+        for v in self.vehicles:
+            if v.driver is None:
+                v.driver = Driver.make(self.rng, cfg)
+            v.driver.update(self.rng, dt, cfg)
+
+        # 连续换道（两自由度）：先推进进行中的换道，再处理新的换道决策
         if cfg.lane_change:
             for v in self.vehicles:
+                if v.lc_active:
+                    self._advance_lane_change(v, dt)
+                    continue
                 if v.cooldown > 0:
                     v.cooldown -= dt
                     continue
@@ -224,19 +258,7 @@ class Simulation:
                 )
                 if tgt is None:
                     continue
-                old_y = self.road.lane(v.lane).y
-                new_y = self.road.lane(tgt).y
-                # 同步维护车道索引，避免同一帧内多车换到同一空档而相互重叠
-                old_list = self._lane_sorted.get(v.lane, [])
-                for k, o in enumerate(old_list):
-                    if o is v:
-                        del old_list[k]
-                        break
-                v.lane = tgt
-                v.lat += old_y - new_y  # 保持世界坐标连续，随后平滑归零
-                v.cooldown = cfg.lane_change_cooldown
-                self._lane_sorted.setdefault(tgt, []).append(v)
-                self._lane_sorted[tgt].sort(key=lambda x: x.s, reverse=True)
+                self._begin_lane_change(v, tgt)
 
         # 换道后刷新前车关系，保证安全评价使用的是最新邻域
         self._rebuild_index()
@@ -247,49 +269,13 @@ class Simulation:
         )
 
         # 积分
-        for v in self.vehicles:
-            props = v.props
-            lead = self._leader.get(v.vid)
-            if lead is not None:
-                gap = max(lead.s - v.s - (lead.length + v.length) / 2.0, 0.0)
-                dv = v.v - lead.v
-            else:
-                gap, dv = math.inf, 0.0
+        self._integrate(dt)
 
-            # 施工区封闭端视为静止障碍：没换出去的车必须在此前停下
-            if v.lane in self.closed_lanes and v.s < self.wz_start:
-                wall_gap = self.wz_start - v.s - v.length / 2.0
-                if wall_gap < gap:
-                    gap = max(wall_gap, 0.0)
-                    dv = v.v
-
-            a = idm_accel(
-                v.v, v.desired_speed, gap, dv,
-                props.max_accel, props.comf_decel, props.min_gap, props.headway,
-            )
-            v.a = clamp_accel(a, v)
-
-            # 驾驶员分心：随机触发一次持续 0.8~2 s 的急刹，
-            # 这是交通冲突的主要诱因之一，也是本仿真生成高风险样本的来源。
-            if v.brake_timer > 0:
-                v.brake_timer -= dt
-                v.a = min(v.a, -cfg.distraction_decel)
-            elif self.rng.random() < cfg.distraction_rate * dt:
-                v.brake_timer = self.rng.uniform(0.8, 2.0)
-            v.v = max(0.0, v.v + v.a * dt)
-            v.v = min(v.v, v.desired_speed * 1.25, self.road.lane(v.lane).speed_limit * 1.3)
-            v.s += v.v * dt
-            v.distance += v.v * dt
-
-            if v.lat > 1e-9:
-                v.lat = max(0.0, v.lat - LAT_SPEED * dt)
-            elif v.lat < -1e-9:
-                v.lat = min(0.0, v.lat + LAT_SPEED * dt)
-
-            self._speed_integral += v.v
-            self._speed_samples += 1
-            self._risk_sum += v.risk
-            self._risk_count += 1
+        # 信号交叉口：行人推进 + 冲突区占用（PET）
+        if self.intersection_enabled:
+            t_now = self.clock.t
+            self.peds.step(t_now, dt, self.signal)
+            self._update_pet(t_now)
 
         # 驶离
         alive: List[Vehicle] = []
@@ -305,6 +291,182 @@ class Simulation:
         self.vehicles = alive
 
         self.clock.tick()
+
+    # ------------------------------------------------------------ 换道轨迹
+    def _begin_lane_change(self, v: Vehicle, tgt: int) -> None:
+        """启动一次换道：车道归属切到目标车道，横向位移平滑过渡。"""
+        cfg = self.cfg
+        old_index = v.lane
+        old_y = self.road.lane(old_index).y
+        new_y = self.road.lane(tgt).y
+
+        # 同步维护车道索引，避免同一帧内多车换到同一空档而相互重叠
+        old_list = self._lane_sorted.get(old_index, [])
+        for k, o in enumerate(old_list):
+            if o is v:
+                del old_list[k]
+                break
+
+        v.lane = tgt
+        v.lane_from = old_index
+        v.lane_to = tgt
+        v.lc_offset0 = old_y - new_y
+        v.lat = v.lc_offset0
+        v.lc_elapsed = 0.0
+        v.lc_duration = max(
+            abs(v.lc_offset0) / max(cfg.lane_change_lateral_speed, 1e-6),
+            cfg.lane_change_min_duration,
+        )
+        v.lat_vel = 0.0
+        v.heading_angle = 0.0
+        v.cooldown = cfg.lane_change_cooldown
+
+        self._lane_sorted.setdefault(tgt, []).append(v)
+        self._lane_sorted[tgt].sort(key=lambda x: x.s, reverse=True)
+
+    def _advance_lane_change(self, v: Vehicle, dt: float) -> None:
+        """推进换道横向轨迹。
+
+        横移采用余弦缓动 `e(p)=0.5-0.5cos(πp)`：起止横向加速度为 0，
+        比线性过渡更接近真实换道轨迹；同时对横向速度做解析求导，
+        得到非零航向角，交给 OBB 做倾斜碰撞检测（两自由度）。
+        """
+        if not self.cfg.two_dof_lane_change:
+            if v.lat > 1e-9:
+                v.lat = max(0.0, v.lat - LAT_SPEED * dt)
+            elif v.lat < -1e-9:
+                v.lat = min(0.0, v.lat + LAT_SPEED * dt)
+            if abs(v.lat) < 1e-9:
+                v.lat = 0.0
+                v.lane_from = -1
+                v.lane_to = -1
+                self.n_lane_changes += 1
+            return
+
+        v.lc_elapsed += dt
+        p = 1.0 if v.lc_duration <= 0 else min(1.0, v.lc_elapsed / v.lc_duration)
+        eased = 0.5 - 0.5 * math.cos(math.pi * p)
+        v.lat = v.lc_offset0 * (1.0 - eased)
+        if p >= 1.0:
+            v.lat = 0.0
+            v.lat_vel = 0.0
+            v.heading_angle = 0.0
+            v.lane_from = -1
+            v.lane_to = -1
+            v.lc_elapsed = 0.0
+            v.lc_duration = 0.0
+            self.n_lane_changes += 1
+            return
+        v.lat_vel = (
+            -v.lc_offset0 * (0.5 * math.pi * math.sin(math.pi * p))
+            / max(v.lc_duration, 1e-6)
+        )
+        v.heading_angle = math.atan2(v.lat_vel, max(v.v, 0.5))
+
+    def _leader_in_lane(self, v: Vehicle, lane_index: int) -> Optional[Vehicle]:
+        """指定车道中位于 v 前方、最近的一辆车。"""
+        lst = self._lane_sorted.get(lane_index, [])
+        for other in reversed(lst):
+            if other.s > v.s + 1e-9:
+                return other
+        return None
+
+    def _signal_wall_gap(self, v: Vehicle) -> Optional[float]:
+        """红灯时，把停止线近似为一面静止墙，返回到停止线的净间距。"""
+        if self.signal.vehicle_state(self.clock.t) != "red":
+            return None
+        lane = self.road.lane(v.lane)
+        x = lane.x_of(v.s)
+        if lane.direction > 0:
+            x_stop = self.crosswalk.x_min - 2.0
+            dist = x_stop - x
+        else:
+            x_stop = self.crosswalk.x_max + 2.0
+            dist = x - x_stop
+        if dist <= 0.0:
+            return None  # 已越过停止线，不再施加约束
+        return max(dist - v.length / 2.0, 0.0)
+
+    def _integrate(self, dt: float) -> None:
+        cfg = self.cfg
+        for v in self.vehicles:
+            props = v.props
+            lead = self._leader.get(v.vid)
+            if lead is not None:
+                gap = max(lead.s - v.s - (lead.length + v.length) / 2.0, 0.0)
+                dv = v.v - lead.v
+            else:
+                gap, dv = math.inf, 0.0
+
+            # 换道期间同时受源车道前车约束（两自由度跟驰）
+            if v.lc_active and v.lane_from >= 0:
+                src = self._leader_in_lane(v, v.lane_from)
+                if src is not None:
+                    g_src = max(src.s - v.s - (src.length + v.length) / 2.0, 0.0)
+                    if g_src < gap:
+                        gap, dv = g_src, v.v - src.v
+
+            # 施工区封闭端视为静止障碍：没换出去的车必须在此前停下
+            if v.lane in self.closed_lanes and v.s < self.wz_start:
+                wall_gap = self.wz_start - v.s - v.length / 2.0
+                if wall_gap < gap:
+                    gap = max(wall_gap, 0.0)
+                    dv = v.v
+
+            # 信号红灯：停止线视为静止障碍
+            if self.intersection_enabled:
+                stop_gap = self._signal_wall_gap(v)
+                if stop_gap is not None and stop_gap < gap:
+                    gap, dv = stop_gap, v.v
+
+            # 驾驶员感知延迟（分心/疲劳时使用反应时间前的观测）
+            if v.driver is not None:
+                true_gap, true_dv = gap, dv
+                gap, dv = v.driver.perceive(self.clock.t, gap, dv)
+                # 应急反射：真实间距进入危险区时以真实观测为准，
+                # 避免分心导致的持续几何穿透（近碰撞但不发生物理重叠）
+                if true_gap < props.min_gap + 1.5:
+                    gap, dv = true_gap, true_dv
+
+            a = idm_accel(
+                v.v, v.desired_speed, gap, dv,
+                props.max_accel, props.comf_decel, props.min_gap, props.headway,
+            )
+            v.a = clamp_accel(a, v)
+
+            # 兼容旧版：未启用驾驶员状态机时，保留泊松式分心急刹
+            if not cfg.driver_model:
+                if v.brake_timer > 0:
+                    v.brake_timer -= dt
+                    v.a = min(v.a, -cfg.distraction_decel)
+                elif self.rng.random() < cfg.distraction_rate * dt:
+                    v.brake_timer = self.rng.uniform(0.8, 2.0)
+
+            v.v = max(0.0, v.v + v.a * dt)
+            v.v = min(v.v, v.desired_speed * 1.25, self.road.lane(v.lane).speed_limit * 1.3)
+            v.s += v.v * dt
+            v.distance += v.v * dt
+
+            self._speed_integral += v.v
+            self._speed_samples += 1
+            self._risk_sum += v.risk
+            self._risk_count += 1
+            self._driver_steps += 1
+            if v.driver is not None and v.driver.is_impaired:
+                self._impaired_steps += 1
+
+    def _update_pet(self, t: float) -> None:
+        veh_cells: Dict[int, set] = {}
+        for v in self.vehicles:
+            lane = self.road.lane(v.lane)
+            if self.crosswalk.contains_x(lane.x_of(v.s)):
+                veh_cells.setdefault(v.lane, set()).add(v.vid)
+        ped_cells: Dict[int, set] = {}
+        for p in self.peds.pedestrians:
+            for lane in self.road.lanes:
+                if abs(p.y - lane.y) <= lane.width / 2.0:
+                    ped_cells.setdefault(lane.index, set()).add(p.pid)
+        self.pet.update(t, veh_cells, ped_cells)
 
     # ------------------------------------------------------------ 记录
     def _record(self) -> None:
@@ -331,6 +493,8 @@ class Simulation:
             if verbose and k and k % max(total_steps // 10, 1) == 0:
                 print(f"  [{k / total_steps:5.1%}] t={self.clock.t:6.2f}s  "
                       f"在途 {len(self.vehicles):3d} 辆")
+        if self.intersection_enabled:
+            self.pet.finalize(self.clock.t)
         return self.result()
 
     # ------------------------------------------------------------ 结果
@@ -348,6 +512,9 @@ class Simulation:
         lane_km = self.cfg.road_length / 1000.0 * self.road.num_lanes
         veh_km = self.n_exited * lane_km if self.n_exited else 0.0
         conflicts = len(self.monitor.events)
+        pet_min, pet_conflicts = (
+            self.pet.compute() if self.intersection_enabled else (None, 0)
+        )
 
         metrics = {
             "duration_s": self.cfg.duration,
@@ -361,6 +528,15 @@ class Simulation:
             "avg_risk": round(avg_risk, 4),
             "conflict_events": conflicts,
             "conflict_rate_per_veh_km": round(conflicts / veh_km, 3) if veh_km else 0.0,
+            "lane_changes": self.n_lane_changes,
+            "driver_impaired_ratio": round(
+                self._impaired_steps / max(self._driver_steps, 1), 4
+            ),
+            "intersection": self.intersection_enabled,
+            "intersection_x": self.cfg.intersection_x if self.intersection_enabled else None,
+            "pedestrians_crossed": self.peds.total if self.intersection_enabled else 0,
+            "min_pet_s": pet_min,
+            "pet_conflicts": pet_conflicts,
             **self.monitor.summary(),
         }
         return {

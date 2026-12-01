@@ -48,8 +48,11 @@ class RiskTransformer(nn.Module):
         dim_feedforward: int = 128,
         dropout: float = 0.1,
         max_len: int = 128,
+        nbr_dim: int = 4,
+        use_interaction: bool = True,
     ) -> None:
         super().__init__()
+        self.use_interaction = use_interaction
         self.input_proj = nn.Linear(in_dim, d_model)
         self.pos = SinusoidalPositionalEncoding(d_model, max_len=max_len)
         layer = nn.TransformerEncoderLayer(
@@ -61,8 +64,19 @@ class RiskTransformer(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.encoder = nn.TransformerEncoder(layer, num_layers=num_layers)
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=num_layers, enable_nested_tensor=False
+        )
         self.norm = nn.LayerNorm(d_model)
+
+        # 交互图：对 K 个邻居做一次跨车注意力（Graph-Attention 的轻量实现）
+        if use_interaction:
+            self.nbr_proj = nn.Linear(nbr_dim, d_model)
+            self.cross = nn.MultiheadAttention(
+                d_model, nhead, dropout=dropout, batch_first=True
+            )
+            self.inter_norm = nn.LayerNorm(d_model)
+
         self.head = nn.Sequential(
             nn.Linear(d_model, 32),
             nn.GELU(),
@@ -70,11 +84,35 @@ class RiskTransformer(nn.Module):
             nn.Linear(32, 1),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        xn: torch.Tensor | None = None,
+        xn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         h = self.pos(self.input_proj(x))
         h = self.encoder(h)
-        h = self.norm(h[:, -1, :])
-        return self.head(h).squeeze(-1)
+        focal = self.norm(h[:, -1, :])
+
+        if self.use_interaction and xn is not None:
+            nb = self.nbr_proj(xn)
+            if xn_mask is None:
+                xn_mask = torch.ones(nb.shape[:2], device=nb.device)
+            valid = xn_mask.sum(dim=1) > 0
+            key_padding = xn_mask < 0.5
+            # 全部邻居被 mask 时，MultiheadAttention 会产生 NaN，
+            # 因此临时放开每个样本的第一个位置，再在输出端按 valid 门控。
+            if bool((~valid).any()):
+                key_padding = key_padding.clone()
+                key_padding[~valid, 0] = False
+            pooled, _ = self.cross(
+                focal.unsqueeze(1), nb, nb, key_padding_mask=key_padding
+            )
+            pooled = pooled.squeeze(1)
+            focal = focal + valid.float().unsqueeze(1) * pooled
+            focal = self.inter_norm(focal)
+
+        return self.head(focal).squeeze(-1)
 
     @property
     def num_parameters(self) -> int:

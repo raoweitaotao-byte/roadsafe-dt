@@ -65,6 +65,7 @@ def cmd_train(args) -> int:
         arr, cols,
         window=args.window, horizon=args.horizon,
         stride=args.stride, label_ttc=args.label_ttc,
+        neighbor_k=getattr(args, "neighbor_k", 4),
     )
     print(f"[train] 样本 {len(ds)} 条，正样本占比 {ds.positive_rate:.2%}，"
           f"窗口 {ds.window} 步")
@@ -98,6 +99,7 @@ def cmd_evaluate(args) -> int:
     ds = build_dataset(
         arr, cols, window=args.window, horizon=args.horizon,
         stride=args.stride, label_ttc=args.label_ttc,
+        neighbor_k=getattr(args, "neighbor_k", 4),
     )
     model, blob = load_model(model_path)
     ev = evaluate_all(model, ds, threshold=args.threshold)
@@ -158,6 +160,7 @@ def cmd_loop(args) -> int:
         horizon=args.horizon,
         stride=args.stride,
         label_ttc=args.label_ttc,
+        neighbor_k=getattr(args, "neighbor_k", 4),
         verbose=not args.quiet,
     )
     print(f"\n[loop] 完成：{res['store_runs']} 次仿真入库，"
@@ -166,6 +169,50 @@ def cmd_loop(args) -> int:
         if h["test_auc"] is not None:
             print(f"        轮次 {h['iteration']}: 测试 AUC={h['test_auc']} "
                   f"(基线 {h['baseline_auc']}, 训练样本 {h['train_samples']})")
+    return 0
+
+
+def cmd_calibrate(args) -> int:
+    """用仿真或真实轨迹标定 IDM 参数；无数据时跑合成自检。"""
+    from .calibration import (
+        calibrate_idm,
+        observations_from_trajectory,
+        synthetic_self_test,
+    )
+
+    if not args.run and not args.data:
+        res = synthetic_self_test()
+        print("[calibrate] 无输入数据，执行合成自检（已知参数可复原）")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    import numpy as np
+
+    if args.data:
+        p = Path(args.data)
+        if p.suffix.lower() == ".npz":
+            z = np.load(p)
+            arr, cols = z["data"], [str(c) for c in z["columns"]]
+        else:
+            from .io_ngsim import load_real_trajectory, to_trajectory, validate
+            obs = load_real_trajectory(p)
+            print(f"[calibrate] 真实数据校验：{validate(obs)}")
+            arr, cols = to_trajectory(obs)
+    else:
+        from .dataset import load_trajectory
+        arr, cols = load_trajectory(Path(args.run) / "trajectory.npz")
+
+    data = observations_from_trajectory(arr, cols)
+    res = calibrate_idm(data)
+    print(f"[calibrate] 有效样本 {res['n']}，"
+          f"RMSE {res['initial_rmse']} -> {res['rmse']}")
+    print("[calibrate] 标定参数：" + json.dumps(res["params"], ensure_ascii=False))
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(
+            json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(f"[calibrate] -> {args.out}")
     return 0
 
 
@@ -210,6 +257,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--stride", type=int, default=10)
         sp.add_argument("--label-ttc", dest="label_ttc", type=float, default=3.0,
                         help="未来多少秒内出现 TTC 低于该值即视为正样本")
+        sp.add_argument("--neighbor-k", dest="neighbor_k", type=int, default=4,
+                        help="交互图：每辆车取最近 K 个同向邻居，0 表示关闭")
 
     sp = sub.add_parser("simulate", help="运行微观交通仿真")
     add_common(sp)
@@ -250,6 +299,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("report", help="生成可视化报告")
     sp.add_argument("--run", required=True)
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("calibrate", help="标定 IDM 参数（轨迹或真实数据）")
+    sp.add_argument("--run", default=None, help="仿真产物目录（读取 trajectory.npz）")
+    sp.add_argument("--data", default=None, help="真实轨迹 CSV（NGSIM/HighD）或 npz")
+    sp.add_argument("--out", default=None, help="标定结果 JSON 输出路径")
+    sp.set_defaults(func=cmd_calibrate)
 
     sp = sub.add_parser("all", help="一键执行 simulate -> train -> evaluate -> report")
     add_common(sp)

@@ -16,13 +16,24 @@ from .train import roc_auc
 from .transformer import RiskTransformer
 
 
-def predict(model: RiskTransformer, X: np.ndarray, batch_size: int = 512) -> np.ndarray:
+def predict(
+    model: RiskTransformer,
+    X: np.ndarray,
+    Xn: np.ndarray | None = None,
+    Xn_mask: np.ndarray | None = None,
+    batch_size: int = 512,
+) -> np.ndarray:
     model.eval()
     out = []
     with torch.no_grad():
         for i in range(0, len(X), batch_size):
             xb = torch.from_numpy(X[i: i + batch_size])
-            out.append(torch.sigmoid(model(xb)).numpy())
+            nb = torch.from_numpy(Xn[i: i + batch_size]) if Xn is not None else None
+            mb = (
+                torch.from_numpy(Xn_mask[i: i + batch_size])
+                if Xn_mask is not None else None
+            )
+            out.append(torch.sigmoid(model(xb, nb, mb)).numpy())
     return np.concatenate(out) if out else np.zeros((0,), dtype=np.float32)
 
 
@@ -61,7 +72,7 @@ def evaluate_all(
     ds: Dataset,
     threshold: float = 0.5,
 ) -> Dict[str, Dict]:
-    prob = predict(model, ds.X)
+    prob = predict(model, ds.X, ds.Xn, ds.Xn_mask)
     model_metrics = binary_metrics(ds.y, prob, threshold)
     base = baseline_scores(ds)
     base_metrics = binary_metrics(ds.y, _minmax(base), threshold)

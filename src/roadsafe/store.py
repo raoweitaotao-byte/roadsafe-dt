@@ -110,23 +110,28 @@ def build_dataset_from_store(
     stride: int = 10,
     label_ttc: float = 3.0,
     risk_threshold: float = 0.99,
+    neighbor_k: int = 4,
 ) -> Dataset:
     """把多次仿真的轨迹合并成一个训练集。
 
     注意：不同仿真的 vid 会重复，因此**逐次构建再拼接**，
     绝不能先把数组拼起来再按 vid 分组（那会把两次仿真的车串成一条序列）。
     """
-    Xs, ys = [], []
+    Xs, ys, Xns, masks = [], [], [], []
     for rec in records:
         arr, cols = store.load(rec)
         ds = build_dataset(
             arr, cols,
             window=window, horizon=horizon,
             stride=stride, label_ttc=label_ttc, risk_threshold=risk_threshold,
+            neighbor_k=neighbor_k,
         )
         if len(ds):
             Xs.append(ds.X)
             ys.append(ds.y)
+            if ds.Xn is not None:
+                Xns.append(ds.Xn)
+                masks.append(ds.Xn_mask)
 
     if not Xs:
         return Dataset(
@@ -134,10 +139,16 @@ def build_dataset_from_store(
             y=np.zeros((0,), dtype=np.float32),
             window=window,
             feature_names=FEATURES,
+            Xn=np.zeros((0, neighbor_k, 4), dtype=np.float32),
+            Xn_mask=np.zeros((0, neighbor_k), dtype=np.float32),
+            neighbor_k=neighbor_k,
         )
     return Dataset(
         X=np.concatenate(Xs).astype(np.float32),
         y=np.concatenate(ys).astype(np.float32),
         window=window,
         feature_names=FEATURES,
+        Xn=np.concatenate(Xns).astype(np.float32) if Xns else None,
+        Xn_mask=np.concatenate(masks).astype(np.float32) if masks else None,
+        neighbor_k=neighbor_k,
     )

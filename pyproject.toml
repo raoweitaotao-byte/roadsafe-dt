@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roadsafe-dt"
-version = "0.1.0"
+version = "0.2.0"
 description = "高精度微观交通仿真与道路安全风险评价（道路安全数字孪生参考实现）"
 readme = "README.md"
 requires-python = ">=3.9"

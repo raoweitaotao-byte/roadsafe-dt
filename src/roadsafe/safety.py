@@ -138,6 +138,7 @@ class SafetyMonitor:
         self.min_clearance = math.inf   # 几何最小净距（OBB 间距，米）
         self.max_risk = 0.0
         self._event_cooldown: dict[tuple, float] = {}
+        self._collision_cooldown: dict[tuple, float] = {}
 
     def evaluate_step(
         self,
@@ -211,7 +212,42 @@ class SafetyMonitor:
                 if clearance < self.min_clearance:
                     self.min_clearance = clearance
                 if obb_overlap(oa, ob, self.collision_tol):
-                    self.collisions.append((t, a.vid, b.vid, lane_id, "same_lane"))
+                    self._record_collision(t, a.vid, b.vid, lane_id, "same_lane")
+
+        # 换道横向冲突：进行中的换道车辆与源车道近邻做 OBB 检查（v0.2 两自由度）
+        for v in vehicles:
+            if not v.lc_active and abs(v.lat) <= 0.05:
+                continue
+            if v.lane_from < 0:
+                continue
+            peers = by_lane.get(v.lane_from, [])
+            if not peers:
+                continue
+            v_lane = lane_of(v)
+            for other in peers:
+                if other is v:
+                    continue
+                if abs(other.s - v.s) > (v.length + other.length) / 2.0 + 15.0:
+                    continue
+                oa = v.obb(v_lane)
+                ob = other.obb(lane_of(other))
+                clearance = obb_min_gap(oa, ob)
+                if clearance < self.min_clearance:
+                    self.min_clearance = clearance
+                if obb_overlap(oa, ob, self.collision_tol):
+                    self._record_collision(
+                        t, v.vid, other.vid, v.lane_from, "lane_change"
+                    )
+
+    def _record_collision(
+        self, t: float, vid_a: int, vid_b: int, lane_id: int, kind: str
+    ) -> None:
+        """同一起碰撞在时间上合并为一次事件，避免逐帧重复计数。"""
+        key = (min(vid_a, vid_b), max(vid_a, vid_b), lane_id, kind)
+        last = self._collision_cooldown.get(key, -1e9)
+        if t - last > 3.0:
+            self._collision_cooldown[key] = t
+            self.collisions.append((t, vid_a, vid_b, lane_id, kind))
 
     def summary(self) -> dict:
         return {

@@ -32,11 +32,33 @@ def stratified_split(y: np.ndarray, test_ratio: float = 0.2, seed: int = 0) -> T
     return tr, va
 
 
-def _loader(X: np.ndarray, y: np.ndarray, batch_size: int, shuffle: bool, seed: int) -> DataLoader:
-    ds = TensorDataset(torch.from_numpy(X), torch.from_numpy(y))
+def _loader(
+    X: np.ndarray,
+    y: np.ndarray,
+    batch_size: int,
+    shuffle: bool,
+    seed: int,
+    Xn: np.ndarray | None = None,
+    Xn_mask: np.ndarray | None = None,
+) -> DataLoader:
+    if Xn is not None and Xn_mask is not None:
+        ds = TensorDataset(
+            torch.from_numpy(X), torch.from_numpy(Xn),
+            torch.from_numpy(Xn_mask), torch.from_numpy(y),
+        )
+    else:
+        ds = TensorDataset(torch.from_numpy(X), torch.from_numpy(y))
     gen = torch.Generator()
     gen.manual_seed(seed)
     return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, generator=gen)
+
+
+def _split_batch(batch):
+    if len(batch) == 4:
+        xb, xnb, mb, yb = batch
+        return xb, xnb, mb, yb
+    xb, yb = batch
+    return xb, None, None, yb
 
 
 def roc_auc(y: np.ndarray, score: np.ndarray) -> float:
@@ -84,6 +106,12 @@ def train_model(
     tr_idx, va_idx = stratified_split(ds.y, test_ratio, seed)
     X_tr, y_tr = ds.X[tr_idx], ds.y[tr_idx]
     X_va, y_va = ds.X[va_idx], ds.y[va_idx]
+    use_interaction = ds.Xn is not None and ds.Xn_mask is not None
+    Xn_tr = ds.Xn[tr_idx] if use_interaction else None
+    m_tr = ds.Xn_mask[tr_idx] if use_interaction else None
+    Xn_va = ds.Xn[va_idx] if use_interaction else None
+    m_va = ds.Xn_mask[va_idx] if use_interaction else None
+    nbr_dim = int(ds.Xn.shape[-1]) if use_interaction else 4
 
     model = RiskTransformer(
         in_dim=ds.X.shape[-1],
@@ -93,6 +121,8 @@ def train_model(
         dim_feedforward=d_model * 2,
         dropout=dropout,
         max_len=max(ds.window + 8, 64),
+        nbr_dim=nbr_dim,
+        use_interaction=use_interaction,
     )
 
     n_pos = float(y_tr.sum())
@@ -102,8 +132,10 @@ def train_model(
     optim = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(optim, T_max=max(epochs, 1))
 
-    tr_loader = _loader(X_tr, y_tr, batch_size, True, seed)
-    va_loader = _loader(X_va, y_va, batch_size, False, seed)
+    tr_loader = _loader(X_tr, y_tr, batch_size, True, seed, Xn_tr, m_tr)
+    va_loader = _loader(X_va, y_va, batch_size, False, seed, Xn_va, m_va)
+    Xn_va_t = torch.from_numpy(Xn_va) if use_interaction else None
+    m_va_t = torch.from_numpy(m_va) if use_interaction else None
 
     history = {"train_loss": [], "val_loss": [], "val_auc": []}
     best_auc, best_state = -1.0, None
@@ -112,9 +144,10 @@ def train_model(
     for epoch in range(1, epochs + 1):
         model.train()
         running, seen = 0.0, 0
-        for xb, yb in tr_loader:
+        for batch in tr_loader:
+            xb, xnb, mb, yb = _split_batch(batch)
             optim.zero_grad()
-            logits = model(xb)
+            logits = model(xb, xnb, mb)
             loss = criterion(logits, yb)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -125,7 +158,9 @@ def train_model(
 
         model.eval()
         with torch.no_grad():
-            val_logits = model(torch.from_numpy(X_va))
+            val_logits = model(
+                torch.from_numpy(X_va), Xn_va_t, m_va_t
+            )
             val_loss = float(criterion(val_logits, torch.from_numpy(y_va)))
             val_prob = torch.sigmoid(val_logits).numpy()
         auc = roc_auc(y_va, val_prob)
@@ -166,6 +201,8 @@ def save_model(model: RiskTransformer, history: Dict, path: str | Path, extra: D
                 "d_model": model.input_proj.out_features,
                 "nhead": 4,
                 "num_layers": 2,
+                "nbr_dim": 4,
+                "use_interaction": model.use_interaction,
             },
             "extra": extra or {},
         },
@@ -185,6 +222,8 @@ def load_model(path: str | Path) -> Tuple[RiskTransformer, Dict]:
         nhead=cfg.get("nhead", 4),
         num_layers=cfg.get("num_layers", 2),
         dim_feedforward=cfg["d_model"] * 2,
+        nbr_dim=cfg.get("nbr_dim", 4),
+        use_interaction=cfg.get("use_interaction", False),
     )
     model.load_state_dict(blob["state_dict"])
     model.eval()

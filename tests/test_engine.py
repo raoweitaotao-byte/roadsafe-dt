@@ -53,3 +53,15 @@ def test_dataset_windows():
         assert ds.X.shape[2] == len(FEATURES)
         assert np.all(np.isfinite(ds.X))
         assert set(np.unique(ds.y)).issubset({0.0, 1.0})
+
+
+def test_v02_metrics_present():
+    m = _run(duration=10.0)["metrics"]
+    for key in (
+        "lane_changes", "driver_impaired_ratio", "intersection",
+        "pedestrians_crossed", "min_pet_s", "pet_conflicts",
+    ):
+        assert key in m
+    assert m["intersection"] is True
+    assert 0.0 <= m["driver_impaired_ratio"] <= 1.0
+

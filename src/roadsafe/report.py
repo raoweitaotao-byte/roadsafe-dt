@@ -41,7 +41,9 @@ def _style(ax) -> None:
     ax.title.set_color(FG)
 
 
-def fig_traffic_snapshot(arr: np.ndarray, cols: List[str], out: Path) -> Path:
+def fig_traffic_snapshot(
+    arr: np.ndarray, cols: List[str], out: Path, intersection_x: Optional[float] = None
+) -> Path:
     ci = {c: i for i, c in enumerate(cols)}
     t = arr[:, ci["t"]]
     risk = arr[:, ci["risk"]]
@@ -59,6 +61,11 @@ def fig_traffic_snapshot(arr: np.ndarray, cols: List[str], out: Path) -> Path:
     ax.axhspan(-7.0, 0.0, color="#f78166", alpha=0.08)
     for yv in (0.0, 3.5, -3.5):
         ax.axhline(yv, color="#30363d", lw=0.8, ls="--" if yv else "-")
+    if intersection_x is not None:
+        ax.axvspan(intersection_x - 3.0, intersection_x + 3.0,
+                   color="#ffd166", alpha=0.16)
+        ax.text(intersection_x, 10.2, "行人过街", ha="center",
+                color="#ffd166", fontsize=9)
 
     sc = ax.scatter(x, y, c=r, cmap="RdYlGn_r", vmin=0, vmax=1,
                     s=np.where(vtype == 1, 70, 26), edgecolors="#0d1117", linewidths=0.4)
@@ -155,7 +162,9 @@ def build_report(run_dir: str | Path) -> Path:
     arr, cols = z["data"], [str(c) for c in z["columns"]]
 
     figs = {
-        "traffic": fig_traffic_snapshot(arr, cols, run / "traffic.png"),
+        "traffic": fig_traffic_snapshot(
+            arr, cols, run / "traffic.png", metrics.get("intersection_x")
+        ),
         "risk": fig_risk_timeline(arr, cols, run / "risk.png"),
     }
     roc_path = None

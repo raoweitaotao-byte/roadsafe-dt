@@ -51,6 +51,7 @@ def run_loop(
     horizon: int = 200,
     stride: int = 10,
     label_ttc: float = 3.0,
+    neighbor_k: int = 4,
     verbose: bool = True,
 ) -> Dict:
     out = Path(out_dir)
@@ -101,11 +102,12 @@ def run_loop(
         # 3) 累积训练集 = 除本轮外的全部历史；测试集 = 本轮
         train_records = store.records[:-1]
         ds_train = build_dataset_from_store(
-            store, train_records, window, horizon, stride, label_ttc
+            store, train_records, window, horizon, stride, label_ttc,
+            neighbor_k=neighbor_k,
         )
         ds_test = build_dataset(
             *store.load(rec), window=window, horizon=horizon,
-            stride=stride, label_ttc=label_ttc,
+            stride=stride, label_ttc=label_ttc, neighbor_k=neighbor_k,
         )
 
         if len(ds_train) < 100 or len(ds_test) < 30:
