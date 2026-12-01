@@ -111,7 +111,7 @@ def train_model(
     m_tr = ds.Xn_mask[tr_idx] if use_interaction else None
     Xn_va = ds.Xn[va_idx] if use_interaction else None
     m_va = ds.Xn_mask[va_idx] if use_interaction else None
-    nbr_dim = int(ds.Xn.shape[-1]) if use_interaction else 4
+    nbr_dim = int(ds.Xn.shape[-1]) if use_interaction else 6
 
     model = RiskTransformer(
         in_dim=ds.X.shape[-1],
@@ -199,9 +199,9 @@ def save_model(model: RiskTransformer, history: Dict, path: str | Path, extra: D
             "config": {
                 "in_dim": model.input_proj.in_features,
                 "d_model": model.input_proj.out_features,
-                "nhead": 4,
-                "num_layers": 2,
-                "nbr_dim": 4,
+                "nhead": getattr(model, "nhead", 4),
+                "num_layers": getattr(model, "num_layers", 2),
+                "nbr_dim": getattr(model, "nbr_dim", 4),
                 "use_interaction": model.use_interaction,
             },
             "extra": extra or {},

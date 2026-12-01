@@ -52,6 +52,8 @@ def fig_traffic_snapshot(
     x, y = arr[sel, ci["x"]], arr[sel, ci["y"]]
     r = arr[sel, ci["risk"]]
     vtype = arr[sel, ci["type"]]
+    kind = arr[sel, ci["kind"]] if "kind" in ci else np.zeros(int(sel.sum()))
+    is_ped = kind == 3
 
     fig, ax = plt.subplots(figsize=(13, 4.2), dpi=140)
     fig.patch.set_facecolor(BG)
@@ -62,18 +64,31 @@ def fig_traffic_snapshot(
     for yv in (0.0, 3.5, -3.5):
         ax.axhline(yv, color="#30363d", lw=0.8, ls="--" if yv else "-")
     if intersection_x is not None:
-        ax.axvspan(intersection_x - 3.0, intersection_x + 3.0,
+        ax.axvspan(intersection_x - 12.0, intersection_x + 12.0,
+                   color="#ffd166", alpha=0.10)
+        ax.axvspan(intersection_x - 5.0, intersection_x + 5.0,
                    color="#ffd166", alpha=0.16)
-        ax.text(intersection_x, 10.2, "行人过街", ha="center",
+        for xv in (intersection_x - 2.0, intersection_x + 2.0):
+            ax.axvline(xv, color="#8b949e", lw=0.8, ls=":")
+        ax.text(intersection_x, 10.2, "四相位信号交叉口", ha="center",
                 color="#ffd166", fontsize=9)
 
-    sc = ax.scatter(x, y, c=r, cmap="RdYlGn_r", vmin=0, vmax=1,
-                    s=np.where(vtype == 1, 70, 26), edgecolors="#0d1117", linewidths=0.4)
+    veh = ~is_ped
+    sc = ax.scatter(x[veh], y[veh], c=r[veh], cmap="RdYlGn_r", vmin=0, vmax=1,
+                    s=np.where(vtype[veh] == 1, 70, 26),
+                    edgecolors="#0d1117", linewidths=0.4)
+    if bool(is_ped.any()):
+        ax.scatter(x[is_ped], y[is_ped], marker="x", c="#ffd166", s=28,
+                   linewidths=1.4, label="行人")
+        leg = ax.legend(facecolor="#161b22", edgecolor="#30363d", fontsize=8,
+                        loc="upper right")
+        for txt in leg.get_texts():
+            txt.set_color(FG)
     ax.set_xlim(-20, max(float(x.max()) + 40, 1000))
     ax.set_ylim(-11, 11)
     ax.set_xlabel("沿路段距离 x / m")
     ax.set_ylabel("横向 y / m")
-    ax.set_title(f"路网俯视图 · t = {t_peak:.1f} s · {int(sel.sum())} 辆在途")
+    ax.set_title(f"路网俯视图 · t = {t_peak:.1f} s · {int(veh.sum())} 辆在途")
     cb = fig.colorbar(sc, ax=ax, pad=0.01)
     cb.set_label("风险值", color=FG)
     cb.ax.tick_params(colors=FG)

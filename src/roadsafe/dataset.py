@@ -30,9 +30,11 @@ import numpy as np
 FEATURES = ["speed", "gap", "rel_v", "ttc", "drac", "risk", "lat", "type"]
 SCALE = np.array([20.0, 100.0, 10.0, 20.0, 6.0, 1.0, 3.5, 2.0], dtype=np.float32)
 
-# 交互图邻居特征（v0.2）：相对纵向距离 / 横向距离 / 速度差 / 车型
-NEIGHBOR_FEATURES = ["rel_long", "rel_lat", "rel_speed", "type"]
-NBR_SCALE = np.array([50.0, 7.0, 10.0, 2.0], dtype=np.float32)
+# 交互图邻居特征（v0.3）：在**焦点车航向坐标系**下描述任意道路使用者。
+# 不再限定"同向邻居"，对向车、横向来车、行人都进入图。
+NEIGHBOR_FEATURES = ["rel_x", "rel_y", "rel_vx", "rel_vy", "rel_dh", "kind"]
+NBR_SCALE = np.array([50.0, 25.0, 10.0, 10.0, 3.0, 3.0], dtype=np.float32)
+NBR_RADIUS = 60.0  # 交互半径（米）
 
 
 @dataclass
@@ -87,20 +89,29 @@ def _neighbor_arrays(
     focal_rows: List[int],
     k: int,
 ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """为每个样本的**窗口末帧**构建最近 K 个同向邻居。
+    """为每个样本的**窗口末帧**构建半径内的全道路使用者交互图。
 
-    交互图只在同一行驶方向内建立（对向车流通过 PET 指标单独评价），
-    特征为：相对纵向距离、相对横向距离、速度差、邻居车型。
+    与 v0.2 只取同向邻居不同，这里以焦点车航向为坐标轴，纳入
+    周边任意方向的车辆与行人（kind=3），特征为：
+
+        相对纵向位置、相对横向位置、相对纵向速度、相对横向速度、
+        相对航向、使用者类型
+
+    这样对向车流与交叉车流的交互也会进入预测模型，而不是只靠 PET 事后评价。
     不足 K 个时用 0 填充，mask 标记有效性。
     """
     if k <= 0 or not focal_rows:
         return None, None
     ci = {c: i for i, c in enumerate(cols)}
-    S = arr[:, ci["s"]]
+    X = arr[:, ci["x"]]
     Y = arr[:, ci["y"]]
     V = arr[:, ci["v"]]
-    TY = arr[:, ci["type"]]
     VID = arr[:, ci["vid"]]
+    KIND = arr[:, ci["kind"]] if "kind" in ci else np.zeros(len(arr))
+    if "heading" in ci:
+        H = arr[:, ci["heading"]]
+    else:
+        H = np.where(Y >= 0.0, 0.0, np.pi)
     frame_key = np.round(arr[:, ci["t"]] * 1000.0).astype(np.int64)
     order_t, slices = _frame_index(frame_key)
 
@@ -114,27 +125,37 @@ def _neighbor_arrays(
         rows = order_t[lo:hi]
         if len(rows) <= 1:
             continue
-        fs, fy, fv, fvid = S[fi], Y[fi], V[fi], VID[fi]
-        d = 1.0 if fy >= 0 else -1.0
-        oy = Y[rows]
-        same = np.sign(oy) == np.sign(fy)
-        valid = same & (VID[rows] != fvid)
+        fvid = VID[fi]
+        dx = X[rows] - X[fi]
+        dy = Y[rows] - Y[fi]
+        dist = np.hypot(dx, dy)
+        valid = (VID[rows] != fvid) & (dist <= NBR_RADIUS)
         if not np.any(valid):
             continue
-        rel_long = (S[rows] - fs) * d / NBR_SCALE[0]
-        rel_lat = (oy - fy) / NBR_SCALE[1]
-        rel_speed = (V[rows] - fv) / NBR_SCALE[2]
-        rel_type = TY[rows] / NBR_SCALE[3]
-        dist = np.abs(rel_long)
+
+        h = float(H[fi])
+        ch, sh = np.cos(h), np.sin(h)
+        rel_x = (dx * ch + dy * sh) / NBR_SCALE[0]
+        rel_y = (-dx * sh + dy * ch) / NBR_SCALE[1]
+        vx = V[rows] * np.cos(H[rows])
+        vy = V[rows] * np.sin(H[rows])
+        v0 = float(V[fi])
+        rel_vx = (vx - v0 * ch) / NBR_SCALE[2]
+        rel_vy = (vy - v0 * sh) / NBR_SCALE[3]
+        rel_dh = np.arctan2(np.sin(H[rows] - h), np.cos(H[rows] - h)) / NBR_SCALE[4]
+        rel_kind = KIND[rows] / NBR_SCALE[5]
+
         dist = np.where(valid, dist, np.inf)
         m = 0
         for pos in np.argsort(dist):
             if not np.isfinite(dist[pos]):
                 break
-            Xn[si, m, 0] = rel_long[pos]
-            Xn[si, m, 1] = rel_lat[pos]
-            Xn[si, m, 2] = rel_speed[pos]
-            Xn[si, m, 3] = rel_type[pos]
+            Xn[si, m, 0] = rel_x[pos]
+            Xn[si, m, 1] = rel_y[pos]
+            Xn[si, m, 2] = rel_vx[pos]
+            Xn[si, m, 3] = rel_vy[pos]
+            Xn[si, m, 4] = rel_dh[pos]
+            Xn[si, m, 5] = rel_kind[pos]
             mask[si, m] = 1.0
             m += 1
             if m >= k:
@@ -161,15 +182,28 @@ def build_dataset(
     用 TTC 而非风险值做主标签，是因为 TTC 是交通工程界公认、可直接对标的
     冲突指标；风险值只作为可视化的合成分，不参与监督信号。
 
-    neighbor_k > 0 时，额外为每个样本提取窗口末帧的 K 个最近同向邻居，
-    用于交互图注意力预测（v0.2）。
+    neighbor_k > 0 时，额外为每个样本提取窗口末帧半径内的 K 个道路使用者
+    （含对向车、交叉车与行人），用于交互图注意力预测（v0.3）。
     """
     ci = {c: i for i, c in enumerate(cols)}
-    vid = arr[:, ci["vid"]].astype(np.int64)
-    t = arr[:, ci["t"]]
-    order = np.lexsort((t, vid))
-    arr = arr[order]
-    vid = vid[order]
+    # 行人（kind=3）只作为交互邻居，不作为预测目标；
+    # 但保留在 arr 中供邻居提取使用。
+    kind = arr[:, ci["kind"]] if "kind" in ci else np.zeros(len(arr))
+    veh_rows = np.flatnonzero(kind != 3.0)
+    if len(veh_rows) == 0:
+        X = np.zeros((0, window, len(FEATURES)), dtype=np.float32)
+        return Dataset(
+            X=X, y=np.zeros((0,), dtype=np.float32), window=window,
+            feature_names=FEATURES,
+            Xn=np.zeros((0, neighbor_k, len(NEIGHBOR_FEATURES)), dtype=np.float32),
+            Xn_mask=np.zeros((0, neighbor_k), dtype=np.float32),
+            neighbor_k=neighbor_k,
+        )
+    vid_all = arr[:, ci["vid"]].astype(np.int64)
+    t_all = arr[:, ci["t"]]
+    order = np.lexsort((t_all[veh_rows], vid_all[veh_rows]))
+    veh_rows = veh_rows[order]
+    vid = vid_all[veh_rows]
 
     feats = _feature_matrix(arr, cols)
     risk = feats[:, FEATURES.index("risk")]
@@ -188,12 +222,17 @@ def build_dataset(
             continue
         last = n - window - horizon
         for i in range(0, last + 1, stride):
-            Xs.append(feats[s + i: s + i + window])
+            rows = veh_rows[s + i: s + i + window]
+            Xs.append(feats[rows])
             lo = s + i + window
             hi = lo + horizon
-            hit = float(ttc[lo:hi].min()) < label_ttc or float(risk[lo:hi].max()) > risk_threshold
+            lab_rows = veh_rows[lo:hi]
+            hit = (
+                float(ttc[lab_rows].min()) < label_ttc
+                or float(risk[lab_rows].max()) > risk_threshold
+            )
             ys.append(1.0 if hit else 0.0)
-            focal_rows.append(s + i + window - 1)
+            focal_rows.append(int(veh_rows[s + i + window - 1]))
 
     if not Xs:
         X = np.zeros((0, window, len(FEATURES)), dtype=np.float32)

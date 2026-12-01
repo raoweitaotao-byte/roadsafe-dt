@@ -48,11 +48,14 @@ class RiskTransformer(nn.Module):
         dim_feedforward: int = 128,
         dropout: float = 0.1,
         max_len: int = 128,
-        nbr_dim: int = 4,
+        nbr_dim: int = 6,
         use_interaction: bool = True,
     ) -> None:
         super().__init__()
         self.use_interaction = use_interaction
+        self.nbr_dim = nbr_dim
+        self.nhead = nhead
+        self.num_layers = num_layers
         self.input_proj = nn.Linear(in_dim, d_model)
         self.pos = SinusoidalPositionalEncoding(d_model, max_len=max_len)
         layer = nn.TransformerEncoderLayer(

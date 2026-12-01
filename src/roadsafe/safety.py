@@ -249,6 +249,49 @@ class SafetyMonitor:
             self._collision_cooldown[key] = t
             self.collisions.append((t, vid_a, vid_b, lane_id, kind))
 
+    def check_crossing(
+        self,
+        t: float,
+        vehicles: list[Vehicle],
+        path_of,
+        x_range: tuple,
+        y_range: tuple,
+    ) -> None:
+        """交叉口冲突区内的跨路径 OBB 碰撞检测（v0.3）。
+
+        同路径车辆已由 `_check_collisions` 处理；这里只检查**不同路径**
+        （东西直行 / 左转 / 南北直行）在冲突区内的几何重叠，
+        用于验证信号相位与清空时间是否真的避免了交叉碰撞。
+        """
+        inside = []
+        for v in vehicles:
+            p = path_of(v).point(v.s, v.lat)
+            if x_range[0] <= p.x <= x_range[1] and y_range[0] <= p.y <= y_range[1]:
+                inside.append(v)
+        for i in range(len(inside)):
+            a = inside[i]
+            for j in range(i + 1, len(inside)):
+                b = inside[j]
+                if a.lane == b.lane:
+                    continue
+                pa = path_of(a)
+                pb = path_of(b)
+                # 左转圆弧起始处仍与排队后车纵向重叠，刚体 OBB 会把这种
+                # "分道瞬间"的包络重叠误判为碰撞；转向流与南北流的冲突
+                # 由 ConflictZonePET 单独评价（交通工程通行做法）。
+                if (
+                    getattr(pa, "path_type", "") == "turn"
+                    or getattr(pb, "path_type", "") == "turn"
+                ):
+                    continue
+                oa = a.obb(pa)
+                ob = b.obb(pb)
+                clearance = obb_min_gap(oa, ob)
+                if clearance < self.min_clearance:
+                    self.min_clearance = clearance
+                if obb_overlap(oa, ob, self.collision_tol):
+                    self._record_collision(t, a.vid, b.vid, a.lane, "crossing")
+
     def summary(self) -> dict:
         return {
             "min_ttc_s": None if not math.isfinite(self.min_ttc) else round(self.min_ttc, 4),

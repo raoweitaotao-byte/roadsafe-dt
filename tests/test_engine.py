@@ -55,13 +55,21 @@ def test_dataset_windows():
         assert set(np.unique(ds.y)).issubset({0.0, 1.0})
 
 
-def test_v02_metrics_present():
+def test_v03_metrics_present():
     m = _run(duration=10.0)["metrics"]
     for key in (
         "lane_changes", "driver_impaired_ratio", "intersection",
         "pedestrians_crossed", "min_pet_s", "pet_conflicts",
+        "cross_pet_s", "cross_pet_conflicts", "left_turns", "ns_through_exits",
     ):
         assert key in m
     assert m["intersection"] is True
     assert 0.0 <= m["driver_impaired_ratio"] <= 1.0
+
+
+def test_no_geometric_penetration():
+    m = _run(duration=20.0, dt=0.01)["metrics"]
+    assert m["collisions"] == 0
+    assert m["min_clearance_m"] is not None
+    assert m["min_clearance_m"] >= 0.0
 

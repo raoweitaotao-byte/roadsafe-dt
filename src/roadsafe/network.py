@@ -17,8 +17,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import List
+from typing import Dict, List
 
 from .core import OBB, Vec2
 
@@ -50,6 +51,16 @@ class Lane:
 
     def heading(self) -> Vec2:
         return Vec2(float(self.direction), 0.0)
+
+    def heading_at(self, s: float) -> Vec2:
+        """车道是直线，任意位置航向相同。"""
+        return self.heading()
+
+    def y_at(self, s: float) -> float:
+        return self.y
+
+    def curvature(self, s: float) -> float:
+        return 0.0
 
     def obb(self, s: float, lat: float, length: float, width: float) -> OBB:
         """把车辆状态转成有向包围盒。"""
@@ -139,3 +150,183 @@ def build_corridor(
             )
         )
     return Road(name=name, lanes=lanes)
+
+
+# ---------------------------------------------------------------- 路径抽象（v0.3）
+@dataclass
+class StraightPath:
+    """南北向直行引道：沿 y 轴，x 固定。
+
+    direction = +1 为北行（+y），-1 为南行（-y）。
+    """
+
+    index: int
+    name: str
+    x: float
+    direction: int
+    y_start: float
+    y_end: float
+    speed_limit: float
+    width: float = 3.5
+    path_type: str = "cross"
+
+    @property
+    def length(self) -> float:
+        return abs(self.y_end - self.y_start)
+
+    def y_of(self, s: float) -> float:
+        return self.y_start + self.direction * s
+
+    def point(self, s: float, lat: float = 0.0) -> Vec2:
+        return Vec2(self.x + lat, self.y_of(s))
+
+    def heading_at(self, s: float) -> Vec2:
+        return Vec2(0.0, float(self.direction))
+
+    def x_of(self, s: float) -> float:
+        return self.x
+
+    def y_at(self, s: float) -> float:
+        return self.y_of(s)
+
+    def curvature(self, s: float) -> float:
+        return 0.0
+
+
+@dataclass
+class TurnPath:
+    """四分之一圆弧转向轨迹。
+
+    圆心 center、半径 radius，极角从 theta0 到 theta1；
+    direction = +1 逆时针、-1 顺时针。起终点切线即车辆航向，
+    因此与车道中心线在连接处**航向连续**。
+    """
+
+    index: int
+    name: str
+    center: Vec2
+    radius: float
+    theta0: float
+    theta1: float
+    direction: int
+    speed_limit: float
+    width: float = 3.5
+    path_type: str = "turn"
+
+    @property
+    def length(self) -> float:
+        return abs(self.theta1 - self.theta0) * self.radius
+
+    def _theta(self, s: float) -> float:
+        return self.theta0 + self.direction * s / max(self.radius, 1e-9)
+
+    def point(self, s: float, lat: float = 0.0) -> Vec2:
+        th = self._theta(s)
+        radial = Vec2(math.cos(th), math.sin(th))
+        if self.direction > 0:
+            normal = Vec2(-math.sin(th), math.cos(th))  # 左法向
+        else:
+            normal = Vec2(math.sin(th), -math.cos(th))
+        return self.center + radial * self.radius + normal * lat
+
+    def heading_at(self, s: float) -> Vec2:
+        th = self._theta(s)
+        if self.direction > 0:
+            return Vec2(-math.sin(th), math.cos(th))
+        return Vec2(math.sin(th), -math.cos(th))
+
+    def y_at(self, s: float) -> float:
+        return self.point(s, 0.0).y
+
+    def curvature(self, s: float) -> float:
+        return 1.0 / max(self.radius, 1e-9)
+
+
+def build_intersection_paths(
+    road: Road,
+    x: float,
+    crosswalk_width: float,
+    radius: float,
+    cross_length: float,
+    speed_limit: float,
+    first_index: int,
+    stop_margin: float = 2.0,
+) -> "IntersectionPaths":
+    """构建南北向直行引道与东西向左转圆弧。
+
+    停止线取人行横道外缘再退 `stop_margin` 米；左转圆弧从停止线出发，
+    终止于南北向引道中心线，保证几何与航向连续。
+    """
+    n = len(road.same_direction(0))
+    east_inner = road.same_direction(0)[0]
+    west_inner = road.same_direction(n)[0]
+    y_eb = road.lane(east_inner).y
+    y_wb = road.lane(west_inner).y
+
+    stop_offset = crosswalk_width / 2.0 + stop_margin
+    x_stop_e = x - stop_offset
+    x_stop_w = x + stop_offset
+
+    idx = first_index
+    north = StraightPath(
+        index=idx, name="北行直行", x=x_stop_e + radius, direction=+1,
+        y_start=-cross_length, y_end=cross_length,
+        speed_limit=speed_limit, width=road.lane(0).width,
+    )
+    idx += 1
+    south = StraightPath(
+        index=idx, name="南行直行", x=x_stop_w - radius, direction=-1,
+        y_start=cross_length, y_end=-cross_length,
+        speed_limit=speed_limit, width=road.lane(0).width,
+    )
+    idx += 1
+    east_left = TurnPath(
+        index=idx, name="东行左转", center=Vec2(x_stop_e, y_eb + radius),
+        radius=radius, theta0=-math.pi / 2.0, theta1=0.0, direction=+1,
+        speed_limit=speed_limit, width=road.lane(east_inner).width,
+    )
+    idx += 1
+    west_left = TurnPath(
+        index=idx, name="西行左转", center=Vec2(x_stop_w, y_wb - radius),
+        radius=radius, theta0=math.pi / 2.0, theta1=math.pi, direction=+1,
+        speed_limit=speed_limit, width=road.lane(west_inner).width,
+    )
+    return IntersectionPaths(
+        x=x,
+        stop_offset=stop_offset,
+        radius=radius,
+        north=north,
+        south=south,
+        east_left=east_left,
+        west_left=west_left,
+        east_inner_lane=east_inner,
+        west_inner_lane=west_inner,
+        y_east_inner=y_eb,
+        y_west_inner=y_wb,
+    )
+
+
+@dataclass
+class IntersectionPaths:
+    """交叉口的附加路径集合（南北直行 + 东西左转）。"""
+
+    x: float
+    stop_offset: float
+    radius: float
+    north: StraightPath
+    south: StraightPath
+    east_left: TurnPath
+    west_left: TurnPath
+    east_inner_lane: int
+    west_inner_lane: int
+    y_east_inner: float
+    y_west_inner: float
+
+    def all(self) -> List[object]:
+        return [self.north, self.south, self.east_left, self.west_left]
+
+    def turn_path_for_lane(self) -> Dict[int, int]:
+        return {
+            self.east_inner_lane: self.east_left.index,
+            self.west_inner_lane: self.west_left.index,
+        }

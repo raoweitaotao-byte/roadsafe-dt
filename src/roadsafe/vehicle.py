@@ -15,7 +15,6 @@ from typing import Optional
 
 from .core import OBB, Vec2
 from .driver import Driver
-from .network import Lane
 
 
 @dataclass(frozen=True)
@@ -69,7 +68,7 @@ class Vehicle:
     lane_change_timer: float = 0.0
     cooldown: float = 0.0
     brake_timer: float = 0.0     # 分心急刹剩余时长（秒）
-    # 连续换道轨迹（v0.2，两自由度）
+    # 连续换道轨迹（两自由度）
     lane_from: int = -1          # 换道源车道（-1 表示未在换道）
     lane_to: int = -1            # 换道目标车道
     lc_elapsed: float = 0.0      # 已换道时间（秒）
@@ -77,6 +76,10 @@ class Vehicle:
     lc_offset0: float = 0.0      # 换道初始横向偏移（米）
     lat_vel: float = 0.0         # 横向速度（米/秒）
     heading_angle: float = 0.0   # 相对车道轴线的航向角（弧度）
+
+    # 交叉口转向意图（v0.3）：接近停止线时一次性决定是否左转
+    turn_left: bool = False
+    turn_decided: bool = False
 
     # 驾驶员状态机（v0.2）
     driver: Optional[Driver] = None
@@ -106,15 +109,16 @@ class Vehicle:
         """是否正处于连续换道过程中。"""
         return self.lane_to >= 0
 
-    def obb(self, lane: Lane) -> OBB:
-        """有向包围盒：换道时按航向角倾斜，体现两自由度轨迹。"""
-        d = float(lane.direction)
+    def obb(self, path) -> OBB:
+        """有向包围盒：按路径切线航向与换道航向角生成。"""
+        base = path.heading_at(self.s)
         ang = self.heading_angle if self.lc_active else 0.0
-        heading = Vec2(d * math.cos(ang), math.sin(ang))
-        return OBB(self.center(lane), heading, self.length / 2.0, self.width / 2.0)
+        c, sn = math.cos(ang), math.sin(ang)
+        heading = Vec2(base.x * c - base.y * sn, base.x * sn + base.y * c)
+        return OBB(path.point(self.s, self.lat), heading, self.length / 2.0, self.width / 2.0)
 
-    def center(self, lane: Lane) -> Vec2:
-        return lane.point(self.s, self.lat)
+    def center(self, path) -> Vec2:
+        return path.point(self.s, self.lat)
 
     def copy_state(self) -> dict:
         return {

@@ -36,6 +36,7 @@ FT = 0.3048  # 英尺 -> 米
 UNIFIED_COLUMNS = [
     "t", "vid", "type", "lane", "s", "x", "y",
     "v", "a", "gap", "rel_v", "ttc", "drac", "risk", "lat",
+    "kind", "heading",
 ]
 
 NGSIM_MAPPING = {
@@ -207,5 +208,7 @@ def to_trajectory(obs: Dict[str, np.ndarray]) -> tuple:
     arr = np.column_stack([
         t, vid, np.zeros(n), lane, x, x, y,
         v, a, gap, rel_v, ttc_cap, drac, risk, np.zeros(n),
+        np.zeros(n),               # kind: 真实数据均为机动车
+        np.zeros(n),               # heading: 单一方向，按 0 处理
     ]).astype(np.float64)
     return arr, list(UNIFIED_COLUMNS)

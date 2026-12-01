@@ -20,7 +20,7 @@ from typing import Dict, List
 
 import numpy as np
 
-from .dataset import FEATURES, Dataset, build_dataset
+from .dataset import FEATURES, NEIGHBOR_FEATURES, Dataset, build_dataset
 
 
 @dataclass
@@ -139,7 +139,7 @@ def build_dataset_from_store(
             y=np.zeros((0,), dtype=np.float32),
             window=window,
             feature_names=FEATURES,
-            Xn=np.zeros((0, neighbor_k, 4), dtype=np.float32),
+            Xn=np.zeros((0, neighbor_k, len(NEIGHBOR_FEATURES)), dtype=np.float32),
             Xn_mask=np.zeros((0, neighbor_k), dtype=np.float32),
             neighbor_k=neighbor_k,
         )

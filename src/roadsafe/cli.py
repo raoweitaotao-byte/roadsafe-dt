@@ -216,6 +216,16 @@ def cmd_calibrate(args) -> int:
     return 0
 
 
+def cmd_fetch_data(args) -> int:
+    """下载公开真实轨迹；无网络时回退到合成参考数据。"""
+    from .fetch_real_data import fetch
+
+    res = fetch(args.out, url=args.url, timeout=args.timeout, seed=args.seed)
+    print(f"[fetch-data] 来源 {res['source']} -> {res['path']}")
+    print(f"             行数 {res['rows']}，车辆 {res['vehicles']}；{res['note']}")
+    return 0
+
+
 def cmd_report(args) -> int:
     from .report import build_report
 
@@ -299,6 +309,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("report", help="生成可视化报告")
     sp.add_argument("--run", required=True)
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("fetch-data", help="下载真实轨迹；离线时生成合成参考数据")
+    sp.add_argument("--out", default="data/reference.npz",
+                    help="输出 npz 路径（data + columns + source）")
+    sp.add_argument("--url", default=None, help="公开轨迹 CSV 下载地址（NGSIM/HighD）")
+    sp.add_argument("--timeout", type=float, default=20.0)
+    sp.add_argument("--seed", type=int, default=7)
+    sp.set_defaults(func=cmd_fetch_data)
 
     sp = sub.add_parser("calibrate", help="标定 IDM 参数（轨迹或真实数据）")
     sp.add_argument("--run", default=None, help="仿真产物目录（读取 trajectory.npz）")
