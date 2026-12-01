@@ -1,0 +1,104 @@
+"""车辆类型与车辆状态。
+
+车辆采用**质点 + 有向包围盒**的混合表示：
+    - 质点用于跟驰/换道等纵向动力学计算（快、稳定）；
+    - OBB 用于碰撞与最小净距计算（几何精确、可验证）。
+
+`length` / `width` 取自常见车型，可在 config 中扩展。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .core import OBB, Vec2
+from .network import Lane
+
+
+@dataclass(frozen=True)
+class VehicleType:
+    name: str
+    length: float            # 车长（米）
+    width: float             # 车宽（米）
+    max_accel: float         # 最大加速度（米/秒^2）
+    comf_decel: float        # 舒适减速度（米/秒^2）
+    max_decel: float         # 紧急减速度（米/秒^2）
+    speed_range: tuple       # 期望速度区间（米/秒）
+    min_gap: float           # 静止最小车头间距（米）
+    headway: float           # 期望车头时距（秒）
+    weight: float            # 在交通流中的占比
+
+
+VEHICLE_TYPES = {
+    "car": VehicleType(
+        name="小汽车", length=4.6, width=1.85,
+        max_accel=2.6, comf_decel=2.2, max_decel=7.0,
+        speed_range=(13.0, 18.5), min_gap=1.8, headway=1.1, weight=0.70,
+    ),
+    "truck": VehicleType(
+        name="货车", length=9.6, width=2.5,
+        max_accel=1.5, comf_decel=1.8, max_decel=6.0,
+        speed_range=(9.5, 12.5), min_gap=3.0, headway=1.6, weight=0.12,
+    ),
+    "ebike": VehicleType(
+        name="电动自行车", length=1.85, width=0.75,
+        max_accel=2.0, comf_decel=2.8, max_decel=6.5,
+        speed_range=(4.5, 7.5), min_gap=1.0, headway=0.9, weight=0.18,
+    ),
+}
+
+
+@dataclass
+class Vehicle:
+    vid: int
+    vtype: str
+    lane: int
+    s: float                     # 纵向路程（米）
+    lat: float                   # 相对车道中心的横向偏移（米）
+    v: float                     # 速度（米/秒）
+    desired_speed: float         # 期望速度（米/秒）
+    a: float = 0.0               # 当前加速度（米/秒^2）
+    active: bool = True
+    entry_time: float = 0.0
+    exit_time: float = -1.0
+    distance: float = 0.0        # 累计行驶距离
+    # 换道状态
+    lane_change_timer: float = 0.0
+    cooldown: float = 0.0
+
+    # 运行时缓存（每步刷新，不参与持久化）
+    gap: float = float("inf")
+    rel_v: float = 0.0
+    ttc: float = float("inf")
+    drac: float = 0.0
+    risk: float = 0.0
+    leader: int = -1
+
+    @property
+    def props(self) -> VehicleType:
+        return VEHICLE_TYPES[self.vtype]
+
+    @property
+    def length(self) -> float:
+        return self.props.length
+
+    @property
+    def width(self) -> float:
+        return self.props.width
+
+    def obb(self, lane: Lane) -> OBB:
+        return lane.obb(self.s, self.lat, self.length, self.width)
+
+    def center(self, lane: Lane) -> Vec2:
+        return lane.point(self.s, self.lat)
+
+    def copy_state(self) -> dict:
+        return {
+            "vid": self.vid,
+            "vtype": self.vtype,
+            "lane": self.lane,
+            "s": self.s,
+            "lat": self.lat,
+            "v": self.v,
+            "a": self.a,
+        }

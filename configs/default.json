@@ -1,0 +1,22 @@
+{
+  "duration": 120.0,
+  "dt": 0.01,
+  "record_every": 10,
+  "road_length": 1000.0,
+  "lanes_per_direction": 2,
+  "lane_width": 3.5,
+  "speed_limit": 16.7,
+  "seed": 2026,
+  "spawn_headway": 2.4,
+  "car_ratio": 0.7,
+  "truck_ratio": 0.12,
+  "ebike_ratio": 0.18,
+  "lane_change": true,
+  "lane_change_prob": 0.18,
+  "lane_change_cooldown": 6.0,
+  "ttc_threshold": 1.5,
+  "drac_threshold": 3.0,
+  "collision_tol": 0.001,
+  "window": 32,
+  "horizon": 200
+}

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roadsafe-dt"
+version = "0.1.0"
+description = "高精度微观交通仿真与道路安全风险评价（道路安全数字孪生参考实现）"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "raoweitaotao-byte" }]
+dependencies = ["numpy>=1.24", "matplotlib>=3.7"]
+
+[project.optional-dependencies]
+ml = ["torch>=2.0"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+roadsafe = "roadsafe.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
