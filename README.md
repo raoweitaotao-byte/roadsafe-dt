@@ -206,6 +206,29 @@ x = 520 m 处设**施工区**，双向各封闭内侧车道 180 m（东、西行
 ![ROC](docs/assets/roc.png)
 
 
+### 期刊风格多面板图
+
+`scripts/make_journal_figures.py` 从既有仿真产物直接生成两张 600 dpi、白底、
+a–i 编号的多面板图（不重新仿真、不重新训练）：
+
+- **Fig. 1**：走廊场景示意、五次多项式换道约束验证、信号下的速度/冲突时序、
+  时空速度场、交互图快照、TTC 分布、ROC/PR、实体×时间风险热图、闭环泛化。
+- **Fig. 2**：冲突的信号相位玫瑰图、速度–密度关系、IDM 标定一致性、
+  多轮运行指标热图与归一化雷达图。
+
+![Fig. 1](docs/figures/fig1.png)
+
+![Fig. 2](docs/figures/fig2.png)
+
+完整中英文图注、结果段落与"不声称"的局限说明见
+[`docs/FIGURE_CAPTIONS.md`](docs/FIGURE_CAPTIONS.md)。图中数值全部来自
+**合成仿真**，非实测交通数据。
+
+```bash
+python scripts/make_journal_figures.py
+```
+
+
 ---
 
 ## 5. 目录结构
