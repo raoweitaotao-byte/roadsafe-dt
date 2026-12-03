@@ -12,5 +12,6 @@ data/
 *.pt
 *.png
 !docs/assets/*.png
+!docs/figures/*.png
 .idea/
 .vscode/
